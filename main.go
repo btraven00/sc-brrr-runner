@@ -106,6 +106,13 @@ func main() {
 	for _, p := range []*string{&c.repo, &c.results, &c.state, &c.dataCache} {
 		*p, _ = filepath.Abs(*p)
 	}
+	// the host itself (limits.yaml in the challenge repo, e.g. hardware counters for every job):
+	// refuse to start rather than score runs whose timings can't be checked
+	check := exec.Command("pixi", "run", "-e", "ob", "python", "runner.py", "--check-host")
+	check.Dir, check.Env = c.repo, scrubbedEnv()
+	if out, err := check.CombinedOutput(); err != nil {
+		log.Fatalf("host check failed (runner.py --check-host in %s):\n%s", c.repo, strings.TrimSpace(string(out)))
+	}
 	// what gets published (served and committed logs, failure records, PR comments) names no host
 	// paths; most specific first, as the replacer tries its pairs in order
 	c.redact = strings.NewReplacer(c.repo, "<repo>", c.results, "<results>", c.state, "<state>", c.dataCache, "<data-cache>", home, "~")

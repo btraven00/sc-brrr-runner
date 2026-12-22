@@ -53,7 +53,7 @@ entry `exact-ref-0.1.5` scored there end to end. What the setup took, for the ne
 
 
 - [x] Rootless podman with CDI for the GPU, the conda cache warm (roland, as `ben`; a dedicated user later).
-- [ ] systemd unit: `-push -watch 5m -listen 127.0.0.1:8080`, `Restart=on-failure`.
+- [ ] systemd unit: `sc-brrr-runner.service` (user unit, linger) is in the repo; install it on roland.
 - [ ] Reverse proxy with TLS in front of the live page; `public-url` set to it.
 - [x] Host id `c931f405`, next to the laptop's `50f1ae8f` on the scoreboard.
 

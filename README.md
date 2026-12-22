@@ -32,6 +32,18 @@ is a commit.
 
 ## Running it
 
+**Hardware counters (required by default).** Every job's cycles, instructions and cache misses are
+counted from the host over the job's cgroup, so a run that thrashes caches under contention or
+oversubscription can be told apart from a clean one. Counting a cgroup needs CAP_PERFMON, held only by
+the small `cgperf` helper:
+
+```sh
+go build -o cgperf/cgperf ./cgperf && sudo setcap cap_perfmon+ep cgperf/cgperf
+```
+
+At start-up the runner runs the challenge repo's `runner.py --check-host` (policy in its
+`limits.yaml`, `counters:`) and refuses to start if the check fails.
+
 ```sh
 go build -o sc-brrr-runner .
 cp sc-brrr-runner.example.yaml sc-brrr-runner.yaml && chmod 600 sc-brrr-runner.yaml   # then fill it in
@@ -93,7 +105,8 @@ nginx); set `public-url` to it. The page is read-only and unauthenticated by des
 public submissions. Everything published (served and committed logs, failure records, PR comments)
 has the host's paths rewritten: the checkouts to `<repo>` / `<results>`, the state dir to `<state>`,
 the home dir to `~`. Run the runner as its own user,
-with rootless podman, under systemd (`Restart=on-failure`: it exits on any error of its own).
+with rootless podman, under systemd (`Restart=on-failure`: it exits on any error of its own):
+`sc-brrr-runner.service` is a user unit, with the install steps at its top.
 
 ## Roadmap
 
@@ -113,5 +126,3 @@ with rootless podman, under systemd (`Restart=on-failure`: it exits on any error
   against it; the version gate already allows it.
 - **A bot identity:** a GitHub App, so comments come from `sc-brrr[bot]` with short-lived tokens.
 - **A check run on the PR** next to the comment, so the outcome shows in the PR's checks.
-- **Run as a service:** a systemd unit with `Restart=on-failure` (the runner exits on any error of
-  its own, by design).

@@ -1,0 +1,31 @@
+# systemd user unit: rootless podman needs the user's own session (XDG_RUNTIME_DIR, cgroup delegation).
+#
+#   cp sc-brrr-runner.service ~/.config/systemd/user/
+#   sudo loginctl enable-linger $USER        # once: the unit runs without a login, from boot
+#   systemctl --user daemon-reload && systemctl --user enable --now sc-brrr-runner
+#   journalctl --user -u sc-brrr-runner -f
+#
+# Assumes this repo at ~/sc-brrr-runner (binary, cgperf/cgperf, sc-brrr-runner.yaml, the checkouts
+# beside it): change WorkingDirectory and ExecStart otherwise.
+[Unit]
+Description=sc-brrr scoring runner
+Wants=network-online.target
+After=network-online.target
+# The runner exits on any error of its own; one that persists (failed host check, dirty checkout,
+# a broken scorer) needs a person: give up after 5 starts in 10 min instead of looping.
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+WorkingDirectory=%h/sc-brrr-runner
+# pixi first: an older one rewrites pixi.lock and the checkout turns dirty (TODO.md).
+Environment=PATH=%h/.pixi/bin:%h/.nix-profile/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# The rest (sizes, baselines, token) comes from sc-brrr-runner.yaml in WorkingDirectory.
+ExecStart=%h/sc-brrr-runner/sc-brrr-runner -push -watch 5m -listen 127.0.0.1:8080
+Restart=on-failure
+RestartSec=30
+# A stop kills the run in progress (the runner has no graceful stop): give podman time to clean up.
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target
