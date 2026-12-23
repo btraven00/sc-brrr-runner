@@ -108,6 +108,35 @@ the home dir to `~`. Run the runner as its own user,
 with rootless podman, under systemd (`Restart=on-failure`: it exits on any error of its own):
 `sc-brrr-runner.service` is a user unit, with the install steps at its top.
 
+## A fair host (suggestion)
+
+Timings are comparable only if every entry and every baseline meets the same machine. On a shared
+host that takes cores nobody else can be scheduled on. What we suggest, and plan for our own host:
+
+- **One NUMA node, reserved for the campaign.** A cgroup v2 cpuset partition (`bench.slice`) takes
+  the node's CPUs out of every other cgroup, so no other process runs on them. Our lab's playbook
+  for it is `playbooks/bench_cores.yml` in its ansible repository (`docs/bench-cores.md` there);
+  any host can do the same with `systemctl set-property` and `cpuset.cpus.partition`.
+- **The node the GPU is attached to** (`cat /sys/bus/pci/devices/<gpu>/numa_node`), so GPU entries
+  keep their host-side work and memory local to the device.
+- **Physical cores only.** The reservation covers the hyperthread siblings too, so nobody else runs
+  on them, and jobs are pinned to one thread per core: `cpuset_cpus` and `cpuset_mems` in the
+  challenge repo's `limits.yaml`.
+- **On a SLURM node, tell the scheduler with a job**, not with its configuration: a holder job that
+  only sleeps asks for the node's CPUs and the GPU, and the partition is created once that job
+  runs. The scheduler drains the cores by queueing the job, nobody else's GPU job can overlap a
+  scoring run, and switching the reservation on or off needs no daemon restart.
+- **Refuse to score unreserved.** The reservation does not survive a reboot. The unit should check
+  it before starting, e.g. `ExecCondition=/usr/bin/grep -qx root /sys/fs/cgroup/bench.slice/cpuset.cpus.partition`.
+
+What this does not isolate: memory bandwidth, the last-level caches of other core groups, and
+frequency boost are shared by the whole socket, and other jobs can still allocate memory on the
+node. The hardware counters above are what shows a run that suffered anyway.
+
+Not done yet: the unit here is a user unit, and a user's containers live in `user.slice`, which the
+partition excludes. Running inside the reservation takes a system unit (`User=`, `Slice=bench.slice`,
+`Delegate=yes`) and podman creating its cgroups under it (`--cgroup-manager=cgroupfs`). Untested.
+
 ## Roadmap
 
 - **Contributors test their submission locally.** The same binary on a contributor's machine:
