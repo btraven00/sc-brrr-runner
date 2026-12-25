@@ -133,9 +133,13 @@ What this does not isolate: memory bandwidth, the last-level caches of other cor
 frequency boost are shared by the whole socket, and other jobs can still allocate memory on the
 node. The hardware counters above are what shows a run that suffered anyway.
 
-Not done yet: the unit here is a user unit, and a user's containers live in `user.slice`, which the
-partition excludes. Running inside the reservation takes a system unit (`User=`, `Slice=bench.slice`,
-`Delegate=yes`) and podman creating its cgroups under it (`--cgroup-manager=cgroupfs`). Untested.
+**The unit for it** is `sc-brrr-runner-bench@.service`, a system unit (install steps at its top)
+in place of the user unit: a user's containers live in `user.slice`, which the partition excludes.
+It runs as the instance's user in `bench.slice`, limits itself to the physical cores
+(`AllowedCPUs=`: set it to your node), does not start unreserved, and has podman make the jobs'
+cgroups inside its own delegated cgroup (`bench-containers.conf`), so every job inherits the cores.
+Checked: that placement and the inherited CPU and memory limits, in a user-level service with
+podman 5.8. Not yet run as the system unit on a reserved host.
 
 ## Roadmap
 

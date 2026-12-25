@@ -1,0 +1,48 @@
+# systemd system unit: the runner on reserved benchmark cores (README, "A fair host").
+# The instance is the user it runs as. The user unit (sc-brrr-runner.service) is for hosts without
+# a reservation: enable one or the other, never both (they share the state dir and its lock).
+#
+#   sudo cp sc-brrr-runner-bench@.service /etc/systemd/system/
+#   sudo loginctl enable-linger $USER        # once: keeps /run/user/<uid> for rootless podman
+#   sudo systemctl daemon-reload && sudo systemctl enable --now sc-brrr-runner-bench@$USER
+#   journalctl -u sc-brrr-runner-bench@$USER -f
+#
+# Reserve first (ansible: playbooks/bench_cores.yml -e bench=on): unreserved, the unit does not
+# start, and it does not retry: start it again after reserving. Before releasing, stop it
+# (bench=off refuses while it runs).
+#
+# Assumes the home dir is /home/<user> and this repo at ~/sc-brrr-runner, as in the user unit.
+[Unit]
+Description=sc-brrr scoring runner on reserved cores (%i)
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+User=%i
+# The reservation: bench.slice is a cpuset partition, its CPUs are in no other cgroup.
+Slice=bench.slice
+# Never score on shared cores: the reservation does not survive a reboot.
+ExecCondition=/usr/bin/grep -qx root /sys/fs/cgroup/bench.slice/cpuset.cpus.partition
+# One thread per physical core. The slice also holds the hyperthread siblings (96-111 on our
+# hosts), which stay idle. Set to the reserved node's first threads (lscpu -e=CPU,CORE,NODE).
+# This pins every job without cpuset_cpus in the challenge repo's limits.yaml, whose checkout
+# must stay clean.
+AllowedCPUs=32-47
+# The unit's cgroup belongs to the user, so rootless podman can make the jobs' cgroups in it
+# (bench-containers.conf); the runner's own processes sit in the "runner" subgroup, as cgroup v2
+# allows no processes in a cgroup that has controllers enabled for its children.
+Delegate=cpu cpuset memory pids
+DelegateSubgroup=runner
+WorkingDirectory=/home/%i/sc-brrr-runner
+Environment=CONTAINERS_CONF_OVERRIDE=/home/%i/sc-brrr-runner/bench-containers.conf
+Environment=PATH=/home/%i/.pixi/bin:/home/%i/.nix-profile/bin:/home/%i/.local/bin:/usr/local/bin:/usr/bin:/bin
+# A system unit has no user session: point podman at the user's runtime dir (kept by linger).
+ExecStart=/bin/sh -c 'XDG_RUNTIME_DIR=/run/user/$$(id -u) exec ./sc-brrr-runner -push -watch 5m -listen 127.0.0.1:8080'
+Restart=on-failure
+RestartSec=30
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target
