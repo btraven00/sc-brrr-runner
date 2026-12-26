@@ -96,6 +96,10 @@ in the runner's log, never a stop.
 scored entry's log is also committed with its result (`score.log`). ponytail: no rotation; at about
 10 KB per entry that is years of entries.
 
+**Phase plot.** `scripts/phase_traces.py` draws memory and CPU inside a replicate, with the typical stage
+boundaries, from the denet traces and phase events in the results repo:
+`scripts/phase_traces.py out.pdf 100k ../sc-brrr-results/btraven00/seurat/0.2.1=Seurat ...`
+
 **Live page** (`listen`): `/` shows the running entry, the outcomes since the runner started and
 every kept log; `/logs/<name>` serves a log, streaming it while its entry runs. Only names the runner
 makes are served (`[\w.-]+\.log`, inside the logs dir).
