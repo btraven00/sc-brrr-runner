@@ -1,7 +1,7 @@
 // cgperf: hardware counters for every process in a cgroup (a scoring job's container), from the
 // host, so a run whose caches thrash under contention can be told apart from a clean one.
 //
-//	cgperf -check                  can this binary open cgroup counters? (exit 0 / 1 with the reason)
+//	cgperf -check                  do cgroup counters open and count? (exit 0 / 1 with the reason)
 //	cgperf <cgroup dir> <out.json> count until SIGTERM/SIGINT, then write the totals
 //
 // Counting a cgroup is CPU-wide (perf_event_open with PERF_FLAG_PID_CGROUP, one counter per CPU),
@@ -16,7 +16,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
-	"runtime"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -68,19 +68,89 @@ func ownCgroup() string {
 	return "/sys/fs/cgroup" + strings.TrimSpace(strings.TrimPrefix(string(b), "0::"))
 }
 
+// parseCPUs reads the kernel's list format, e.g. "0-3,8" -> 0 1 2 3 8.
+func parseCPUs(list string) (cpus []int, err error) {
+	for _, part := range strings.Split(strings.TrimSpace(list), ",") {
+		lo, hi, isRange := strings.Cut(part, "-")
+		if !isRange {
+			hi = lo
+		}
+		a, err := strconv.Atoi(lo)
+		if err != nil {
+			return nil, err
+		}
+		b, err := strconv.Atoi(hi)
+		if err != nil {
+			return nil, err
+		}
+		for c := a; c <= b; c++ {
+			cpus = append(cpus, c)
+		}
+	}
+	return cpus, nil
+}
+
+// openAll opens every event on every online CPU: the job's cores are not ours to guess
+// (runtime.NumCPU() is this process's own allowance, and not numbered from 0).
+func openAll(cgfd int) (map[string][]int, int, error) {
+	b, err := os.ReadFile("/sys/devices/system/cpu/online")
+	if err != nil {
+		return nil, 0, err
+	}
+	cpus, err := parseCPUs(string(b))
+	if err != nil {
+		return nil, 0, err
+	}
+	fds := map[string][]int{}
+	for _, e := range events {
+		for _, cpu := range cpus {
+			fd, err := open(e.config, cgfd, cpu)
+			if err != nil {
+				return nil, 0, fmt.Errorf("%s on cpu %d: %w", e.name, cpu, err)
+			}
+			fds[e.name] = append(fds[e.name], fd)
+		}
+	}
+	return fds, len(cpus), nil
+}
+
+func totals(fds map[string][]int) map[string]float64 {
+	tot := map[string]float64{}
+	for name, list := range fds {
+		for _, fd := range list {
+			v, _ := read(fd)
+			tot[name] += v
+		}
+	}
+	return tot
+}
+
+// check counts this process's own cgroup while it spins: opening the counters is not enough, they must count.
+func check() error {
+	cg, err := os.Open(ownCgroup())
+	if err != nil {
+		return err
+	}
+	fds, _, err := openAll(int(cg.Fd()))
+	if err != nil {
+		return fmt.Errorf("%w: sudo setcap cap_perfmon+ep %s", err, os.Args[0])
+	}
+	for t := time.Now(); time.Since(t) < 100*time.Millisecond; {
+	}
+	if tot := totals(fds); tot["cycles"] == 0 || tot["instructions"] == 0 {
+		return fmt.Errorf("the counters open but count nothing")
+	}
+	return nil
+}
+
 func main() {
 	if len(os.Args) == 2 && os.Args[1] == "-check" {
-		cg, err := os.Open(ownCgroup())
-		if err == nil {
-			var fd int
-			if fd, err = open(0, int(cg.Fd()), 0); err == nil {
-				syscall.Close(fd)
-				fmt.Println("ok")
-				return
-			}
+		if err := check(); err != nil {
+			fmt.Fprintln(os.Stderr, "cgperf: cannot count a cgroup:", err)
+			os.Exit(1)
 		}
-		fmt.Fprintf(os.Stderr, "cgperf: cannot count a cgroup (%v): sudo setcap cap_perfmon+ep %s\n", err, os.Args[0])
-		os.Exit(1)
+		fmt.Println("ok")
+		return
 	}
 	if len(os.Args) != 3 {
 		fmt.Fprintln(os.Stderr, "usage: cgperf -check | cgperf <cgroup dir> <out.json>")
@@ -91,29 +161,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "cgperf:", err)
 		os.Exit(1)
 	}
-	fds := map[string][]int{}
-	for _, e := range events {
-		for cpu := 0; cpu < runtime.NumCPU(); cpu++ {
-			fd, err := open(e.config, int(cg.Fd()), cpu)
-			if err != nil {
-				fmt.Fprintf(os.Stderr, "cgperf: %s on cpu %d: %v\n", e.name, cpu, err)
-				os.Exit(1)
-			}
-			fds[e.name] = append(fds[e.name], fd)
-		}
+	fds, ncpu, err := openAll(int(cg.Fd()))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cgperf:", err)
+		os.Exit(1)
 	}
 	t0 := time.Now()
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, syscall.SIGTERM, syscall.SIGINT)
 	<-sig
-	out := map[string]any{"seconds": time.Since(t0).Seconds(), "cpus": runtime.NumCPU()}
-	tot := map[string]float64{}
-	for name, list := range fds {
-		for _, fd := range list {
-			v, _ := read(fd)
-			tot[name] += v
-		}
-		out[name] = tot[name]
+	out := map[string]any{"seconds": time.Since(t0).Seconds(), "cpus": ncpu}
+	tot := totals(fds)
+	for name, v := range tot {
+		out[name] = v
 	}
 	if tot["cycles"] > 0 {
 		out["ipc"] = tot["instructions"] / tot["cycles"]

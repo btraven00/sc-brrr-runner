@@ -288,7 +288,7 @@ func baselinesIfDue(c config) error {
 					return err
 				}
 				if c.push {
-					if _, err := git(c.results, "push", "-q"); err != nil {
+					if err := pushRepo(c.results); err != nil {
 						return err
 					}
 				}
@@ -350,7 +350,8 @@ func (c config) runScore(stem, logName, size string, args ...string) (o Outcome,
 	return o, ok, logPath, nil
 }
 
-// syncRepo refuses a dirty checkout (commits would sweep up stray changes) and fast-forwards it.
+// syncRepo refuses a dirty checkout (commits would sweep up stray changes) and pulls,
+// replaying the runner's own unpushed commits on top.
 func syncRepo(dir string) error {
 	if out, err := git(dir, "status", "--porcelain"); err != nil {
 		return err
@@ -360,7 +361,21 @@ func syncRepo(dir string) error {
 	if _, err := git(dir, "rev-parse", "--abbrev-ref", "@{upstream}"); err != nil {
 		return nil // no upstream (a local test checkout): nothing to pull
 	}
-	_, err := git(dir, "pull", "-q", "--ff-only")
+	// directoryRenames=false: else git takes "everything in incoming/ moved to submissions/" as a renamed
+	// directory, and would move (or conflict on) an entry added to incoming/ meanwhile.
+	_, err := git(dir, "-c", "merge.directoryRenames=false", "pull", "-q", "--rebase")
+	if err != nil {
+		git(dir, "rebase", "--abort") // a real conflict: leave the checkout as it was
+	}
+	return err
+}
+
+// pushRepo pushes, after syncing with whatever was pushed while the entry was being scored.
+func pushRepo(dir string) error {
+	if err := syncRepo(dir); err != nil {
+		return err
+	}
+	_, err := git(dir, "push", "-q")
 	return err
 }
 
@@ -452,11 +467,11 @@ func score(c config, e queued) error {
 	}
 	if c.push {
 		if steps[0].o.scored() {
-			if _, err := git(c.results, "push", "-q"); err != nil {
+			if err := pushRepo(c.results); err != nil {
 				return err
 			}
 		}
-		if _, err := git(c.repo, "push", "-q"); err != nil {
+		if err := pushRepo(c.repo); err != nil {
 			return err
 		}
 	}

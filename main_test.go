@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -63,5 +64,58 @@ func TestRedact(t *testing.T) {
 	d.Flush()
 	if got, want := out.String(), "-> <repo>/runs/x/results\nlog: ~/.local/state/l"; got != want {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// An entry pushed to incoming/ while another is being scored: the runner's push still goes through, and the new entry stays queued.
+func TestPushRepoDiverged(t *testing.T) {
+	d := t.TempDir()
+	gitName, gitEmail = "t", "t@example.org"
+	defer func() { gitName, gitEmail = "", "" }()
+	run := func(dir string, args ...string) string {
+		t.Helper()
+		out, err := git(dir, args...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	write := func(dir, name string) {
+		t.Helper()
+		p := filepath.Join(d, dir, name)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(name), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a, b := filepath.Join(d, "a"), filepath.Join(d, "b")
+	run(d, "init", "-q", "--bare", "-b", "main", "o")
+	run(d, "clone", "-q", "o", "a")
+	write("a", "incoming/x/one.yaml")
+	run(a, "add", ".")
+	run(a, "commit", "-qm", "one")
+	run(a, "push", "-q", "-u", "origin", "HEAD:main")
+	run(d, "clone", "-q", "o", "b")
+
+	write("b", "incoming/x/two.yaml")
+	run(b, "add", ".")
+	run(b, "commit", "-qm", "two")
+	run(b, "push", "-q")
+	if err := os.MkdirAll(filepath.Join(a, "submissions/x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	run(a, "mv", "incoming/x/one.yaml", "submissions/x/one.yaml")
+	run(a, "commit", "-qm", "scored: one")
+
+	if err := pushRepo(a); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := run(b, "ls-remote", "origin", "main")[:40], run(a, "rev-parse", "HEAD"); got != want {
+		t.Errorf("not pushed: origin %s, local %s", got, want)
+	}
+	if got, want := run(a, "ls-files"), "incoming/x/two.yaml\nsubmissions/x/one.yaml"; got != want {
+		t.Errorf("files %q, want %q", got, want)
 	}
 }
